@@ -1,0 +1,1017 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>NYC Bike Messenger Simulation</title>
+  <style>
+    * { margin: 0; padding: 0; box-sizing: border-box; }
+    body {
+      background: #1a1a2e;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      min-height: 100vh;
+      font-family: 'Courier New', monospace;
+      color: #e0e0e0;
+      overflow: hidden;
+    }
+    #header {
+      text-align: center;
+      margin-bottom: 12px;
+    }
+    #header h1 {
+      font-size: 22px;
+      color: #f5c542;
+      text-transform: uppercase;
+      letter-spacing: 3px;
+      text-shadow: 0 0 10px rgba(245, 197, 66, 0.5);
+    }
+    #header p {
+      font-size: 12px;
+      color: #888;
+      margin-top: 4px;
+    }
+    #game-container {
+      position: relative;
+      border: 2px solid #f5c542;
+      box-shadow: 0 0 30px rgba(245, 197, 66, 0.15);
+    }
+    canvas { display: block; }
+    #hud {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      width: 800px;
+      margin-top: 10px;
+      padding: 8px 16px;
+      background: rgba(0,0,0,0.5);
+      border: 1px solid #333;
+      border-radius: 4px;
+      font-size: 13px;
+    }
+    #hud .stat { display: flex; align-items: center; gap: 6px; }
+    #hud .label { color: #888; }
+    #hud .value { color: #f5c542; font-weight: bold; }
+    #hud .status-delivering { color: #ff6b6b; }
+    #hud .status-complete { color: #51cf66; }
+    #controls {
+      width: 800px;
+      margin-top: 8px;
+      text-align: center;
+      font-size: 11px;
+      color: #555;
+    }
+    #message-overlay {
+      position: absolute;
+      top: 50%;
+      left: 50%;
+      transform: translate(-50%, -50%);
+      background: rgba(0, 0, 0, 0.85);
+      border: 2px solid #f5c542;
+      padding: 24px 40px;
+      text-align: center;
+      border-radius: 4px;
+      display: none;
+      z-index: 10;
+    }
+    #message-overlay h2 { color: #51cf66; font-size: 20px; margin-bottom: 8px; }
+    #message-overlay p { color: #ccc; font-size: 13px; margin-bottom: 12px; }
+    #message-overlay button {
+      background: #f5c542;
+      border: none;
+      color: #1a1a2e;
+      padding: 8px 24px;
+      font-family: 'Courier New', monospace;
+      font-weight: bold;
+      font-size: 13px;
+      cursor: pointer;
+      border-radius: 2px;
+    }
+    #message-overlay button:hover { background: #ffd966; }
+  </style>
+</head>
+<body>
+  <div id="header">
+    <h1>NYC Bike Messenger</h1>
+    <p>Midtown Manhattan &mdash; 4-Block Delivery Zone</p>
+  </div>
+  <div id="game-container">
+    <canvas id="canvas" width="800" height="600"></canvas>
+    <div id="message-overlay">
+      <h2 id="overlay-title">Package Delivered!</h2>
+      <p id="overlay-text">Nice work, messenger.</p>
+      <button id="overlay-btn" onclick="startNewDelivery()">Next Delivery</button>
+    </div>
+  </div>
+  <div id="hud">
+    <div class="stat">
+      <span class="label">Status:</span>
+      <span class="value" id="hud-status">En Route</span>
+    </div>
+    <div class="stat">
+      <span class="label">Distance:</span>
+      <span class="value" id="hud-distance">--</span>
+    </div>
+    <div class="stat">
+      <span class="label">Speed:</span>
+      <span class="value" id="hud-speed">0 mph</span>
+    </div>
+    <div class="stat">
+      <span class="label">Deliveries:</span>
+      <span class="value" id="hud-deliveries">0</span>
+    </div>
+    <div class="stat">
+      <span class="label">Time:</span>
+      <span class="value" id="hud-time">0:00</span>
+    </div>
+  </div>
+  <div id="controls">
+    Arrow Keys or WASD to ride &bull; Deliver the package to the flashing marker &bull; Watch for traffic!
+  </div>
+
+<script>
+// ── Constants ──────────────────────────────────────────
+const canvas = document.getElementById('canvas');
+const ctx = canvas.getContext('2d');
+const W = canvas.width;
+const H = canvas.height;
+
+// Street grid configuration — 4-block area
+const SIDEWALK = 40;
+const STREET_W = 64;   // avenue width (N-S)
+const STREET_H = 52;   // street width (E-W)
+const BLOCK_W = 160;
+const BLOCK_H = 120;
+
+// Grid origin offset to center nicely
+const OX = 28;
+const OY = 20;
+
+// Colors
+const COL_ROAD = '#3a3a3a';
+const COL_SIDEWALK = '#6b6b6b';
+const COL_LINE = '#c8c83c';
+const COL_CROSSWALK = '#cccccc';
+const COL_BUILDING_PALETTE = [
+  '#8b4513', '#a0522d', '#6b3a2a', '#7a4b3a', '#5c3317',
+  '#994422', '#b5651d', '#704214', '#4a2c0a', '#663311',
+  '#556b7a', '#4a5f6d', '#3d4f5c', '#6a7f8d', '#7a8a94'
+];
+
+// ── Game State ─────────────────────────────────────────
+let keys = {};
+let messenger = null;
+let delivery = null;
+let vehicles = [];
+let pedestrians = [];
+let buildings = [];
+let streetSigns = [];
+let trafficLights = [];
+let particles = [];
+let deliveryCount = 0;
+let gameTime = 0;
+let lastTime = 0;
+let delivered = false;
+let deliveryPulse = 0;
+
+// NYC Street / Avenue names for flavor
+const AVENUE_NAMES = ['7th Ave', '8th Ave', '9th Ave'];
+const STREET_NAMES = ['W 42nd St', 'W 43rd St', 'W 44th St', 'W 45th St'];
+
+// ── Utility ────────────────────────────────────────────
+function rand(a, b) { return Math.random() * (b - a) + a; }
+function randInt(a, b) { return Math.floor(rand(a, b + 1)); }
+function pick(arr) { return arr[randInt(0, arr.length - 1)]; }
+function dist(a, b) { return Math.hypot(a.x - b.x, a.y - b.y); }
+function lerp(a, b, t) { return a + (b - a) * t; }
+function clamp(v, lo, hi) { return Math.max(lo, Math.min(hi, v)); }
+
+// ── Street Grid Geometry ───────────────────────────────
+// Returns pixel positions for streets and avenues
+function getAvenueX(i) { return OX + SIDEWALK + i * (BLOCK_W + STREET_W) + BLOCK_W; }
+function getStreetY(j) { return OY + SIDEWALK + j * (BLOCK_H + STREET_H) + BLOCK_H; }
+
+function isOnRoad(x, y) {
+  // Check if position is on an avenue (vertical road)
+  for (let i = 0; i < 3; i++) {
+    const ax = getAvenueX(i);
+    if (x >= ax && x <= ax + STREET_W) return true;
+  }
+  // Check if position is on a street (horizontal road)
+  for (let j = 0; j < 4; j++) {
+    const sy = getStreetY(j);
+    if (y >= sy && y <= sy + STREET_H) return true;
+  }
+  return false;
+}
+
+function isOnSidewalk(x, y) {
+  if (x < OX + SIDEWALK || x > W - OX - SIDEWALK) return false;
+  if (y < OY + SIDEWALK || y > H - OY - SIDEWALK) return false;
+  return !isInBuilding(x, y);
+}
+
+function isInBuilding(x, y) {
+  for (const b of buildings) {
+    if (x >= b.x && x <= b.x + b.w && y >= b.y && y <= b.y + b.h) return true;
+  }
+  return false;
+}
+
+function canMove(x, y) {
+  // Messenger can be on roads or sidewalks, not inside buildings
+  if (x < 4 || x > W - 4 || y < 4 || y > H - 4) return false;
+  return !isInBuilding(x, y);
+}
+
+// ── Building Generation ────────────────────────────────
+function generateBuildings() {
+  buildings = [];
+  for (let i = 0; i < 2; i++) {       // 2 columns of blocks
+    for (let j = 0; j < 3; j++) {     // 3 rows of blocks
+      const bx = OX + SIDEWALK + i * (BLOCK_W + STREET_W);
+      const by = OY + SIDEWALK + j * (BLOCK_H + STREET_H);
+      // Split block into 2-4 buildings
+      const numBuildings = randInt(2, 4);
+      let cx = bx;
+      for (let k = 0; k < numBuildings; k++) {
+        const isLast = k === numBuildings - 1;
+        const bw = isLast ? (bx + BLOCK_W - cx) : randInt(30, BLOCK_W / numBuildings + 20);
+        const actualW = Math.min(bw, bx + BLOCK_W - cx);
+        if (actualW < 15) continue;
+        buildings.push({
+          x: cx, y: by, w: actualW, h: BLOCK_H,
+          color: pick(COL_BUILDING_PALETTE),
+          floors: randInt(4, 20),
+          hasAwning: Math.random() > 0.5,
+          awningColor: pick(['#cc3333', '#3366cc', '#33aa55', '#cc8833', '#8833aa']),
+          windowLit: Array.from({ length: 40 }, () => Math.random() > 0.3)
+        });
+        cx += actualW;
+      }
+    }
+  }
+  // Right-side blocks (partial, to fill the 4-block feel)
+  for (let j = 0; j < 3; j++) {
+    const bx = OX + SIDEWALK + 2 * (BLOCK_W + STREET_W);
+    const by = OY + SIDEWALK + j * (BLOCK_H + STREET_H);
+    const remainW = W - bx - OX - SIDEWALK;
+    if (remainW > 20) {
+      buildings.push({
+        x: bx, y: by, w: remainW, h: BLOCK_H,
+        color: pick(COL_BUILDING_PALETTE),
+        floors: randInt(6, 18),
+        hasAwning: Math.random() > 0.4,
+        awningColor: pick(['#cc3333', '#3366cc', '#33aa55']),
+        windowLit: Array.from({ length: 40 }, () => Math.random() > 0.3)
+      });
+    }
+  }
+}
+
+// ── Traffic Lights ─────────────────────────────────────
+function generateTrafficLights() {
+  trafficLights = [];
+  for (let i = 0; i < 3; i++) {
+    for (let j = 0; j < 4; j++) {
+      trafficLights.push({
+        x: getAvenueX(i),
+        y: getStreetY(j),
+        phase: rand(0, 10),
+        isGreenNS: Math.random() > 0.5
+      });
+    }
+  }
+}
+
+// ── Street Signs ───────────────────────────────────────
+function generateStreetSigns() {
+  streetSigns = [];
+  for (let i = 0; i < 3; i++) {
+    for (let j = 0; j < 4; j++) {
+      streetSigns.push({
+        x: getAvenueX(i) - 2,
+        y: getStreetY(j) - 2,
+        aveName: AVENUE_NAMES[i] || '',
+        streetName: STREET_NAMES[j] || ''
+      });
+    }
+  }
+}
+
+// ── Vehicles (Yellow Cabs, etc.) ───────────────────────
+function spawnVehicle() {
+  const isAve = Math.random() > 0.4;
+  let v;
+  if (isAve) {
+    const i = randInt(0, 2);
+    const ax = getAvenueX(i);
+    const dir = (i % 2 === 0) ? 1 : -1; // alternating traffic direction
+    v = {
+      x: ax + STREET_W / 2 + (dir > 0 ? -10 : 10),
+      y: dir > 0 ? -30 : H + 30,
+      vx: 0,
+      vy: dir * rand(40, 90),
+      w: 18, h: 32,
+      horizontal: false,
+      color: Math.random() > 0.3 ? '#f5c542' : pick(['#ffffff', '#222222', '#cc3333', '#3366cc']),
+      isYellowCab: Math.random() > 0.3
+    };
+  } else {
+    const j = randInt(0, 3);
+    const sy = getStreetY(j);
+    const dir = (j % 2 === 0) ? 1 : -1;
+    v = {
+      x: dir > 0 ? -30 : W + 30,
+      y: sy + STREET_H / 2 + (dir > 0 ? -8 : 8),
+      vx: dir * rand(35, 75),
+      vy: 0,
+      w: 32, h: 18,
+      horizontal: true,
+      color: Math.random() > 0.4 ? '#f5c542' : pick(['#ffffff', '#222222', '#cc3333', '#3366cc']),
+      isYellowCab: Math.random() > 0.4
+    };
+  }
+  return v;
+}
+
+// ── Pedestrians ────────────────────────────────────────
+function spawnPedestrian() {
+  // Walk along sidewalks near buildings
+  const side = randInt(0, 3);
+  let p;
+  if (side < 2) {
+    // walking along a street
+    const j = randInt(0, 3);
+    const sy = getStreetY(j);
+    const yOff = side === 0 ? -6 : STREET_H + 6;
+    p = {
+      x: rand(OX, W - OX), y: sy + yOff,
+      vx: rand(-15, 15), vy: 0,
+      color: pick(['#e8d4b8', '#d4a574', '#8d6e4a', '#f5deb3', '#c68e5b']),
+      shirtColor: pick(['#cc3333', '#3366cc', '#33aa55', '#ffaa00', '#aa33cc', '#333333', '#ffffff']),
+      size: rand(3, 5)
+    };
+  } else {
+    const i = randInt(0, 2);
+    const ax = getAvenueX(i);
+    const xOff = side === 2 ? -6 : STREET_W + 6;
+    p = {
+      x: ax + xOff, y: rand(OY, H - OY),
+      vx: 0, vy: rand(-15, 15),
+      color: pick(['#e8d4b8', '#d4a574', '#8d6e4a', '#f5deb3', '#c68e5b']),
+      shirtColor: pick(['#cc3333', '#3366cc', '#33aa55', '#ffaa00', '#aa33cc', '#333333', '#ffffff']),
+      size: rand(3, 5)
+    };
+  }
+  return p;
+}
+
+// ── Messenger ──────────────────────────────────────────
+function createMessenger() {
+  // Start at an intersection
+  const startAve = randInt(0, 2);
+  const startSt = randInt(0, 3);
+  return {
+    x: getAvenueX(startAve) + STREET_W / 2,
+    y: getStreetY(startSt) + STREET_H / 2,
+    vx: 0, vy: 0,
+    speed: 0,
+    maxSpeed: 160,
+    accel: 320,
+    friction: 200,
+    angle: 0,
+    targetAngle: 0,
+    pedalPhase: 0,
+    trail: []
+  };
+}
+
+// ── Delivery Target ────────────────────────────────────
+function createDeliveryTarget() {
+  // Pick a random building edge as delivery location
+  const b = pick(buildings);
+  const side = randInt(0, 3);
+  let dx, dy;
+  switch (side) {
+    case 0: dx = b.x + rand(10, b.w - 10); dy = b.y - 8; break;       // top
+    case 1: dx = b.x + rand(10, b.w - 10); dy = b.y + b.h + 8; break; // bottom
+    case 2: dx = b.x - 8; dy = b.y + rand(10, b.h - 10); break;       // left
+    case 3: dx = b.x + b.w + 8; dy = b.y + rand(10, b.h - 10); break; // right
+  }
+  return { x: dx, y: dy, pulse: 0 };
+}
+
+// ── Particles ──────────────────────────────────────────
+function emitParticles(x, y, color, count) {
+  for (let i = 0; i < count; i++) {
+    particles.push({
+      x, y,
+      vx: rand(-60, 60), vy: rand(-60, 60),
+      life: rand(0.4, 1.0),
+      maxLife: rand(0.4, 1.0),
+      color,
+      size: rand(2, 5)
+    });
+  }
+}
+
+// ── Initialize ─────────────────────────────────────────
+function init() {
+  generateBuildings();
+  generateTrafficLights();
+  generateStreetSigns();
+  messenger = createMessenger();
+  delivery = createDeliveryTarget();
+  vehicles = [];
+  pedestrians = [];
+  particles = [];
+  delivered = false;
+  gameTime = 0;
+
+  for (let i = 0; i < 8; i++) vehicles.push(spawnVehicle());
+  for (let i = 0; i < 20; i++) pedestrians.push(spawnPedestrian());
+}
+
+function startNewDelivery() {
+  document.getElementById('message-overlay').style.display = 'none';
+  delivery = createDeliveryTarget();
+  delivered = false;
+  messenger.trail = [];
+  gameTime = 0;
+  document.getElementById('hud-status').textContent = 'En Route';
+  document.getElementById('hud-status').className = 'value status-delivering';
+}
+
+// ── Input ──────────────────────────────────────────────
+window.addEventListener('keydown', e => {
+  keys[e.key.toLowerCase()] = true;
+  if (['arrowup','arrowdown','arrowleft','arrowright',' '].includes(e.key.toLowerCase())) {
+    e.preventDefault();
+  }
+});
+window.addEventListener('keyup', e => { keys[e.key.toLowerCase()] = false; });
+
+// ── Update ─────────────────────────────────────────────
+function update(dt) {
+  if (delivered) return;
+  gameTime += dt;
+
+  // ── Messenger movement
+  let ax = 0, ay = 0;
+  if (keys['arrowup'] || keys['w']) ay -= 1;
+  if (keys['arrowdown'] || keys['s']) ay += 1;
+  if (keys['arrowleft'] || keys['a']) ax -= 1;
+  if (keys['arrowright'] || keys['d']) ax += 1;
+
+  const inputLen = Math.hypot(ax, ay);
+  if (inputLen > 0) {
+    ax /= inputLen;
+    ay /= inputLen;
+    messenger.vx += ax * messenger.accel * dt;
+    messenger.vy += ay * messenger.accel * dt;
+    messenger.targetAngle = Math.atan2(ay, ax);
+  }
+
+  // Friction
+  const speed = Math.hypot(messenger.vx, messenger.vy);
+  if (speed > 0) {
+    const fric = messenger.friction * dt;
+    const newSpeed = Math.max(0, speed - fric);
+    messenger.vx = (messenger.vx / speed) * newSpeed;
+    messenger.vy = (messenger.vy / speed) * newSpeed;
+  }
+
+  // Clamp speed
+  const currentSpeed = Math.hypot(messenger.vx, messenger.vy);
+  if (currentSpeed > messenger.maxSpeed) {
+    messenger.vx = (messenger.vx / currentSpeed) * messenger.maxSpeed;
+    messenger.vy = (messenger.vy / currentSpeed) * messenger.maxSpeed;
+  }
+
+  // Move with collision
+  const nx = messenger.x + messenger.vx * dt;
+  const ny = messenger.y + messenger.vy * dt;
+  if (canMove(nx, ny)) {
+    messenger.x = nx;
+    messenger.y = ny;
+  } else if (canMove(nx, messenger.y)) {
+    messenger.x = nx;
+    messenger.vy *= -0.3;
+  } else if (canMove(messenger.x, ny)) {
+    messenger.y = ny;
+    messenger.vx *= -0.3;
+  } else {
+    messenger.vx *= -0.3;
+    messenger.vy *= -0.3;
+  }
+
+  messenger.speed = Math.hypot(messenger.vx, messenger.vy);
+  if (messenger.speed > 1) {
+    messenger.angle = Math.atan2(messenger.vy, messenger.vx);
+  }
+  messenger.pedalPhase += messenger.speed * dt * 0.08;
+
+  // Trail
+  if (messenger.speed > 20) {
+    messenger.trail.push({ x: messenger.x, y: messenger.y, life: 0.6 });
+  }
+  messenger.trail = messenger.trail.filter(t => { t.life -= dt; return t.life > 0; });
+
+  // ── Traffic lights
+  for (const tl of trafficLights) {
+    tl.phase += dt;
+    if (tl.phase > 8) {
+      tl.phase = 0;
+      tl.isGreenNS = !tl.isGreenNS;
+    }
+  }
+
+  // ── Vehicles
+  for (const v of vehicles) {
+    v.x += v.vx * dt;
+    v.y += v.vy * dt;
+  }
+  // Remove off-screen, spawn new
+  vehicles = vehicles.filter(v => v.x > -60 && v.x < W + 60 && v.y > -60 && v.y < H + 60);
+  if (vehicles.length < 10 && Math.random() < dt * 2) vehicles.push(spawnVehicle());
+
+  // ── Pedestrians
+  for (const p of pedestrians) {
+    p.x += p.vx * dt;
+    p.y += p.vy * dt;
+    // Bounce at edges
+    if (p.x < OX || p.x > W - OX) p.vx *= -1;
+    if (p.y < OY || p.y > H - OY) p.vy *= -1;
+  }
+  if (pedestrians.length < 20 && Math.random() < dt) pedestrians.push(spawnPedestrian());
+
+  // ── Delivery check
+  deliveryPulse += dt * 4;
+  if (delivery && dist(messenger, delivery) < 18) {
+    delivered = true;
+    deliveryCount++;
+    emitParticles(delivery.x, delivery.y, '#51cf66', 20);
+    emitParticles(delivery.x, delivery.y, '#f5c542', 15);
+    document.getElementById('hud-status').textContent = 'Delivered!';
+    document.getElementById('hud-status').className = 'value status-complete';
+    document.getElementById('hud-deliveries').textContent = deliveryCount;
+    setTimeout(() => {
+      document.getElementById('overlay-title').textContent = 'Package Delivered!';
+      document.getElementById('overlay-text').textContent =
+        `Delivery #${deliveryCount} completed in ${formatTime(gameTime)}. Nice hustle!`;
+      document.getElementById('message-overlay').style.display = 'block';
+    }, 600);
+  }
+
+  // ── Particles
+  for (const p of particles) {
+    p.x += p.vx * dt;
+    p.y += p.vy * dt;
+    p.life -= dt;
+    p.vx *= 0.97;
+    p.vy *= 0.97;
+  }
+  particles = particles.filter(p => p.life > 0);
+
+  // ── HUD updates
+  if (delivery) {
+    const d = dist(messenger, delivery);
+    const blocks = (d / (BLOCK_W + STREET_W)).toFixed(1);
+    document.getElementById('hud-distance').textContent = `${blocks} blocks`;
+  }
+  const mph = (messenger.speed * 0.15).toFixed(0);
+  document.getElementById('hud-speed').textContent = `${mph} mph`;
+  document.getElementById('hud-time').textContent = formatTime(gameTime);
+}
+
+function formatTime(t) {
+  const m = Math.floor(t / 60);
+  const s = Math.floor(t % 60);
+  return `${m}:${s.toString().padStart(2, '0')}`;
+}
+
+// ── Draw ───────────────────────────────────────────────
+function draw() {
+  // Sky / ground
+  ctx.fillStyle = '#4a4a4a';
+  ctx.fillRect(0, 0, W, H);
+
+  // Sidewalks (full area)
+  ctx.fillStyle = COL_SIDEWALK;
+  ctx.fillRect(OX, OY, W - OX * 2, H - OY * 2);
+
+  drawRoads();
+  drawCrosswalks();
+  drawBuildings();
+  drawStreetSigns();
+  drawTrafficLights();
+  drawVehicles();
+  drawPedestrians();
+  drawDeliveryTarget();
+  drawMessengerTrail();
+  drawMessenger();
+  drawParticles();
+  drawMinimap();
+}
+
+function drawRoads() {
+  ctx.fillStyle = COL_ROAD;
+  // Avenues (vertical)
+  for (let i = 0; i < 3; i++) {
+    const ax = getAvenueX(i);
+    ctx.fillRect(ax, OY, STREET_W, H - OY * 2);
+    // Center line
+    ctx.strokeStyle = COL_LINE;
+    ctx.lineWidth = 1;
+    ctx.setLineDash([8, 8]);
+    ctx.beginPath();
+    ctx.moveTo(ax + STREET_W / 2, OY);
+    ctx.lineTo(ax + STREET_W / 2, H - OY);
+    ctx.stroke();
+    ctx.setLineDash([]);
+  }
+  // Streets (horizontal)
+  for (let j = 0; j < 4; j++) {
+    const sy = getStreetY(j);
+    ctx.fillRect(OX, sy, W - OX * 2, STREET_H);
+    ctx.strokeStyle = COL_LINE;
+    ctx.lineWidth = 1;
+    ctx.setLineDash([8, 8]);
+    ctx.beginPath();
+    ctx.moveTo(OX, sy + STREET_H / 2);
+    ctx.lineTo(W - OX, sy + STREET_H / 2);
+    ctx.stroke();
+    ctx.setLineDash([]);
+  }
+}
+
+function drawCrosswalks() {
+  ctx.fillStyle = COL_CROSSWALK;
+  for (let i = 0; i < 3; i++) {
+    for (let j = 0; j < 4; j++) {
+      const ax = getAvenueX(i);
+      const sy = getStreetY(j);
+      // Crosswalks on all 4 sides of intersection
+      for (let s = 0; s < 6; s++) {
+        // Top/bottom of intersection
+        ctx.fillRect(ax + 4 + s * 10, sy - 6, 6, 4);
+        ctx.fillRect(ax + 4 + s * 10, sy + STREET_H + 2, 6, 4);
+        // Left/right of intersection
+        ctx.fillRect(ax - 6, sy + 4 + s * 8, 4, 5);
+        ctx.fillRect(ax + STREET_W + 2, sy + 4 + s * 8, 4, 5);
+      }
+    }
+  }
+}
+
+function drawBuildings() {
+  for (const b of buildings) {
+    // Building body
+    ctx.fillStyle = b.color;
+    ctx.fillRect(b.x, b.y, b.w, b.h);
+
+    // Building outline
+    ctx.strokeStyle = 'rgba(0,0,0,0.3)';
+    ctx.lineWidth = 1;
+    ctx.strokeRect(b.x, b.y, b.w, b.h);
+
+    // Windows
+    const wCols = Math.floor(b.w / 14);
+    const wRows = Math.floor(b.h / 14);
+    for (let r = 0; r < wRows; r++) {
+      for (let c = 0; c < wCols; c++) {
+        const wi = r * wCols + c;
+        const lit = b.windowLit[wi % b.windowLit.length];
+        ctx.fillStyle = lit ? 'rgba(255, 230, 150, 0.8)' : 'rgba(50, 50, 80, 0.6)';
+        ctx.fillRect(b.x + 6 + c * 14, b.y + 6 + r * 14, 8, 8);
+      }
+    }
+
+    // Awning
+    if (b.hasAwning) {
+      ctx.fillStyle = b.awningColor;
+      ctx.fillRect(b.x, b.y + b.h - 4, b.w, 4);
+    }
+
+    // Floor count label
+    ctx.fillStyle = 'rgba(255,255,255,0.15)';
+    ctx.font = '8px monospace';
+    ctx.fillText(`${b.floors}F`, b.x + 3, b.y + 12);
+  }
+}
+
+function drawStreetSigns() {
+  ctx.font = 'bold 7px monospace';
+  for (const s of streetSigns) {
+    if (s.streetName) {
+      ctx.fillStyle = '#1a5c1a';
+      const tw = ctx.measureText(s.streetName).width + 6;
+      ctx.fillRect(s.x - tw - 2, s.y - 5, tw, 11);
+      ctx.fillStyle = '#ffffff';
+      ctx.fillText(s.streetName, s.x - tw + 1, s.y + 3);
+    }
+    if (s.aveName) {
+      ctx.fillStyle = '#1a5c1a';
+      const tw = ctx.measureText(s.aveName).width + 6;
+      ctx.fillRect(s.x - tw - 2, s.y + 7, tw, 11);
+      ctx.fillStyle = '#ffffff';
+      ctx.fillText(s.aveName, s.x - tw + 1, s.y + 15);
+    }
+  }
+}
+
+function drawTrafficLights() {
+  for (const tl of trafficLights) {
+    const gNS = tl.isGreenNS;
+    // Draw small traffic light box at corner of intersection
+    const positions = [
+      { x: tl.x - 5, y: tl.y - 5 },
+      { x: tl.x + STREET_W + 1, y: tl.y - 5 },
+    ];
+    for (const pos of positions) {
+      ctx.fillStyle = '#222';
+      ctx.fillRect(pos.x, pos.y, 4, 4);
+      ctx.fillStyle = gNS ? '#33cc33' : '#cc3333';
+      ctx.fillRect(pos.x + 1, pos.y + 1, 2, 2);
+    }
+  }
+}
+
+function drawVehicles() {
+  for (const v of vehicles) {
+    ctx.save();
+    ctx.translate(v.x, v.y);
+
+    if (v.horizontal) {
+      // Car body
+      ctx.fillStyle = v.color;
+      roundRect(ctx, -v.w / 2, -v.h / 2, v.w, v.h, 3);
+      ctx.fill();
+      // Windshield
+      ctx.fillStyle = 'rgba(150, 200, 255, 0.5)';
+      const windDir = v.vx > 0 ? 1 : -1;
+      ctx.fillRect(windDir * v.w / 4, -v.h / 2 + 2, 6, v.h - 4);
+      // Cab light
+      if (v.isYellowCab) {
+        ctx.fillStyle = '#ffffff';
+        ctx.fillRect(-2, -v.h / 2 - 2, 4, 2);
+      }
+    } else {
+      ctx.fillStyle = v.color;
+      roundRect(ctx, -v.w / 2, -v.h / 2, v.w, v.h, 3);
+      ctx.fill();
+      ctx.fillStyle = 'rgba(150, 200, 255, 0.5)';
+      const windDir = v.vy > 0 ? 1 : -1;
+      ctx.fillRect(-v.w / 2 + 2, windDir * v.h / 4, v.w - 4, 6);
+      if (v.isYellowCab) {
+        ctx.fillStyle = '#ffffff';
+        ctx.fillRect(-v.w / 2 - 2, -2, 2, 4);
+      }
+    }
+    ctx.restore();
+  }
+}
+
+function drawPedestrians() {
+  for (const p of pedestrians) {
+    // Body
+    ctx.fillStyle = p.shirtColor;
+    ctx.fillRect(p.x - 2, p.y - 1, 4, 5);
+    // Head
+    ctx.fillStyle = p.color;
+    ctx.beginPath();
+    ctx.arc(p.x, p.y - 3, 2.5, 0, Math.PI * 2);
+    ctx.fill();
+  }
+}
+
+function drawDeliveryTarget() {
+  if (!delivery || delivered) return;
+  const pulse = Math.sin(deliveryPulse) * 0.3 + 0.7;
+  const outerR = 14 + Math.sin(deliveryPulse) * 3;
+
+  // Outer glow
+  ctx.beginPath();
+  ctx.arc(delivery.x, delivery.y, outerR + 4, 0, Math.PI * 2);
+  ctx.fillStyle = `rgba(255, 100, 100, ${pulse * 0.15})`;
+  ctx.fill();
+
+  // Outer ring
+  ctx.beginPath();
+  ctx.arc(delivery.x, delivery.y, outerR, 0, Math.PI * 2);
+  ctx.strokeStyle = `rgba(255, 80, 80, ${pulse})`;
+  ctx.lineWidth = 2;
+  ctx.stroke();
+
+  // Inner marker
+  ctx.beginPath();
+  ctx.arc(delivery.x, delivery.y, 5, 0, Math.PI * 2);
+  ctx.fillStyle = `rgba(255, 80, 80, ${pulse})`;
+  ctx.fill();
+
+  // Package icon
+  ctx.fillStyle = '#f5c542';
+  ctx.fillRect(delivery.x - 4, delivery.y - 4, 8, 8);
+  ctx.strokeStyle = '#aa8800';
+  ctx.lineWidth = 1;
+  ctx.strokeRect(delivery.x - 4, delivery.y - 4, 8, 8);
+  ctx.beginPath();
+  ctx.moveTo(delivery.x, delivery.y - 4);
+  ctx.lineTo(delivery.x, delivery.y + 4);
+  ctx.moveTo(delivery.x - 4, delivery.y);
+  ctx.lineTo(delivery.x + 4, delivery.y);
+  ctx.strokeStyle = '#aa8800';
+  ctx.stroke();
+
+  // "DELIVER HERE" label
+  ctx.font = 'bold 8px monospace';
+  ctx.fillStyle = `rgba(255, 100, 100, ${pulse})`;
+  ctx.textAlign = 'center';
+  ctx.fillText('DELIVER', delivery.x, delivery.y - outerR - 4);
+  ctx.textAlign = 'left';
+}
+
+function drawMessengerTrail() {
+  for (const t of messenger.trail) {
+    const alpha = t.life / 0.6;
+    ctx.fillStyle = `rgba(100, 200, 255, ${alpha * 0.3})`;
+    ctx.beginPath();
+    ctx.arc(t.x, t.y, 2, 0, Math.PI * 2);
+    ctx.fill();
+  }
+}
+
+function drawMessenger() {
+  const m = messenger;
+  ctx.save();
+  ctx.translate(m.x, m.y);
+  ctx.rotate(m.angle);
+
+  // Bike frame
+  ctx.strokeStyle = '#00ccff';
+  ctx.lineWidth = 2;
+  // Main frame triangle
+  ctx.beginPath();
+  ctx.moveTo(-8, 2);
+  ctx.lineTo(0, -5);
+  ctx.lineTo(8, 2);
+  ctx.lineTo(-8, 2);
+  ctx.stroke();
+
+  // Wheels
+  const pedalOff = Math.sin(m.pedalPhase) * 2;
+  ctx.strokeStyle = '#aaaaaa';
+  ctx.lineWidth = 1.5;
+  ctx.beginPath();
+  ctx.arc(-8, 3, 5, 0, Math.PI * 2);
+  ctx.stroke();
+  ctx.beginPath();
+  ctx.arc(8, 3, 5, 0, Math.PI * 2);
+  ctx.stroke();
+
+  // Spokes animation
+  ctx.strokeStyle = '#666666';
+  ctx.lineWidth = 0.5;
+  for (let w = 0; w < 2; w++) {
+    const wx = w === 0 ? -8 : 8;
+    for (let s = 0; s < 3; s++) {
+      const sa = m.pedalPhase + s * (Math.PI * 2 / 3);
+      ctx.beginPath();
+      ctx.moveTo(wx, 3);
+      ctx.lineTo(wx + Math.cos(sa) * 4, 3 + Math.sin(sa) * 4);
+      ctx.stroke();
+    }
+  }
+
+  // Rider body
+  ctx.fillStyle = '#333333';
+  ctx.fillRect(-3, -9, 6, 6); // torso
+  // Head
+  ctx.fillStyle = '#e8c9a0';
+  ctx.beginPath();
+  ctx.arc(0, -12, 3.5, 0, Math.PI * 2);
+  ctx.fill();
+  // Helmet
+  ctx.fillStyle = '#00ccff';
+  ctx.beginPath();
+  ctx.arc(0, -13, 3.5, Math.PI, 0);
+  ctx.fill();
+
+  // Messenger bag
+  ctx.fillStyle = '#f5c542';
+  ctx.fillRect(-5, -7, 3, 5);
+
+  // Pedal legs
+  ctx.strokeStyle = '#333333';
+  ctx.lineWidth = 2;
+  ctx.beginPath();
+  ctx.moveTo(-1, -3);
+  ctx.lineTo(-3, 0 + pedalOff);
+  ctx.stroke();
+  ctx.beginPath();
+  ctx.moveTo(1, -3);
+  ctx.lineTo(3, 0 - pedalOff);
+  ctx.stroke();
+
+  // Speed lines
+  if (m.speed > 60) {
+    ctx.strokeStyle = `rgba(100, 200, 255, ${Math.min(1, (m.speed - 60) / 100) * 0.4})`;
+    ctx.lineWidth = 1;
+    for (let i = 0; i < 3; i++) {
+      const ly = -5 + i * 5;
+      ctx.beginPath();
+      ctx.moveTo(-14 - i * 3, ly);
+      ctx.lineTo(-18 - i * 3 - m.speed * 0.05, ly);
+      ctx.stroke();
+    }
+  }
+
+  ctx.restore();
+}
+
+function drawParticles() {
+  for (const p of particles) {
+    const alpha = p.life / p.maxLife;
+    ctx.fillStyle = p.color;
+    ctx.globalAlpha = alpha;
+    ctx.fillRect(p.x - p.size / 2, p.y - p.size / 2, p.size, p.size);
+  }
+  ctx.globalAlpha = 1;
+}
+
+function drawMinimap() {
+  const mmW = 100, mmH = 75;
+  const mmX = W - mmW - 8, mmY = 8;
+  const sx = mmW / W, sy = mmH / H;
+
+  ctx.fillStyle = 'rgba(0, 0, 0, 0.6)';
+  ctx.fillRect(mmX, mmY, mmW, mmH);
+  ctx.strokeStyle = '#555';
+  ctx.lineWidth = 1;
+  ctx.strokeRect(mmX, mmY, mmW, mmH);
+
+  // Roads
+  ctx.fillStyle = '#555';
+  for (let i = 0; i < 3; i++) {
+    const ax = getAvenueX(i);
+    ctx.fillRect(mmX + ax * sx, mmY, STREET_W * sx, mmH);
+  }
+  for (let j = 0; j < 4; j++) {
+    const sy2 = getStreetY(j);
+    ctx.fillRect(mmX, mmY + sy2 * sy, mmW, STREET_H * sy);
+  }
+
+  // Messenger dot
+  ctx.fillStyle = '#00ccff';
+  ctx.beginPath();
+  ctx.arc(mmX + messenger.x * sx, mmY + messenger.y * sy, 2, 0, Math.PI * 2);
+  ctx.fill();
+
+  // Delivery dot
+  if (delivery && !delivered) {
+    ctx.fillStyle = '#ff4444';
+    ctx.beginPath();
+    ctx.arc(mmX + delivery.x * sx, mmY + delivery.y * sy, 2, 0, Math.PI * 2);
+    ctx.fill();
+  }
+
+  // Label
+  ctx.fillStyle = '#888';
+  ctx.font = '7px monospace';
+  ctx.fillText('MAP', mmX + 2, mmY + mmH - 2);
+}
+
+function roundRect(ctx, x, y, w, h, r) {
+  ctx.beginPath();
+  ctx.moveTo(x + r, y);
+  ctx.lineTo(x + w - r, y);
+  ctx.quadraticCurveTo(x + w, y, x + w, y + r);
+  ctx.lineTo(x + w, y + h - r);
+  ctx.quadraticCurveTo(x + w, y + h, x + w - r, y + h);
+  ctx.lineTo(x + r, y + h);
+  ctx.quadraticCurveTo(x, y + h, x, y + h - r);
+  ctx.lineTo(x, y + r);
+  ctx.quadraticCurveTo(x, y, x + r, y);
+  ctx.closePath();
+}
+
+// ── Game Loop ──────────────────────────────────────────
+function gameLoop(timestamp) {
+  if (!lastTime) lastTime = timestamp;
+  const dt = Math.min((timestamp - lastTime) / 1000, 0.05);
+  lastTime = timestamp;
+
+  update(dt);
+  draw();
+  requestAnimationFrame(gameLoop);
+}
+
+// ── Start ──────────────────────────────────────────────
+init();
+requestAnimationFrame(gameLoop);
+</script>
+</body>
+</html>
