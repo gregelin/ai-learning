@@ -128,7 +128,7 @@
     </div>
   </div>
   <div id="controls">
-    Arrow Keys or WASD to ride &bull; Deliver the package to the flashing marker &bull; Watch for traffic!
+    Autonomous Mode &bull; Watch the messenger navigate and deliver &bull; Sit back and enjoy!
   </div>
 
 <script>
@@ -385,7 +385,9 @@ function createMessenger() {
     angle: 0,
     targetAngle: 0,
     pedalPhase: 0,
-    trail: []
+    trail: [],
+    aiPath: [],
+    aiPathIndex: 0
   };
 }
 
@@ -418,6 +420,46 @@ function emitParticles(x, y, color, count) {
   }
 }
 
+// ── AI Pathfinding ────────────────────────────────────
+function findNearestIntersection(x, y) {
+  let bestDist = Infinity, bestI = 0, bestJ = 0;
+  for (let i = 0; i < 3; i++) {
+    for (let j = 0; j < 4; j++) {
+      const ix = getAvenueX(i) + STREET_W / 2;
+      const iy = getStreetY(j) + STREET_H / 2;
+      const d = Math.hypot(x - ix, y - iy);
+      if (d < bestDist) { bestDist = d; bestI = i; bestJ = j; }
+    }
+  }
+  return { i: bestI, j: bestJ, x: getAvenueX(bestI) + STREET_W / 2, y: getStreetY(bestJ) + STREET_H / 2 };
+}
+
+function planRoute() {
+  if (!delivery || delivered) return;
+  const path = [];
+  const start = findNearestIntersection(messenger.x, messenger.y);
+  const end = findNearestIntersection(delivery.x, delivery.y);
+  path.push({ x: start.x, y: start.y });
+
+  let ci = start.i, cj = start.j;
+  while (ci !== end.i || cj !== end.j) {
+    const di = end.i - ci;
+    const dj = end.j - cj;
+    if (Math.abs(di) >= Math.abs(dj) && di !== 0) {
+      ci += Math.sign(di);
+    } else if (dj !== 0) {
+      cj += Math.sign(dj);
+    } else {
+      ci += Math.sign(di);
+    }
+    path.push({ x: getAvenueX(ci) + STREET_W / 2, y: getStreetY(cj) + STREET_H / 2 });
+  }
+
+  path.push({ x: delivery.x, y: delivery.y });
+  messenger.aiPath = path;
+  messenger.aiPathIndex = 0;
+}
+
 // ── Initialize ─────────────────────────────────────────
 function init() {
   generateBuildings();
@@ -433,6 +475,7 @@ function init() {
 
   for (let i = 0; i < 8; i++) vehicles.push(spawnVehicle());
   for (let i = 0; i < 20; i++) pedestrians.push(spawnPedestrian());
+  planRoute();
 }
 
 function startNewDelivery() {
@@ -443,28 +486,31 @@ function startNewDelivery() {
   gameTime = 0;
   document.getElementById('hud-status').textContent = 'En Route';
   document.getElementById('hud-status').className = 'value status-delivering';
+  planRoute();
 }
 
-// ── Input ──────────────────────────────────────────────
-window.addEventListener('keydown', e => {
-  keys[e.key.toLowerCase()] = true;
-  if (['arrowup','arrowdown','arrowleft','arrowright',' '].includes(e.key.toLowerCase())) {
-    e.preventDefault();
-  }
-});
-window.addEventListener('keyup', e => { keys[e.key.toLowerCase()] = false; });
+// ── Input (autonomous mode — no keyboard control) ─────
 
 // ── Update ─────────────────────────────────────────────
 function update(dt) {
   if (delivered) return;
   gameTime += dt;
 
-  // ── Messenger movement
+  // ── AI Navigation: steer toward current waypoint
   let ax = 0, ay = 0;
-  if (keys['arrowup'] || keys['w']) ay -= 1;
-  if (keys['arrowdown'] || keys['s']) ay += 1;
-  if (keys['arrowleft'] || keys['a']) ax -= 1;
-  if (keys['arrowright'] || keys['d']) ax += 1;
+  if (messenger.aiPath && messenger.aiPathIndex < messenger.aiPath.length) {
+    const wp = messenger.aiPath[messenger.aiPathIndex];
+    const dx = wp.x - messenger.x;
+    const dy = wp.y - messenger.y;
+    const d = Math.hypot(dx, dy);
+    if (d < 12 && messenger.aiPathIndex < messenger.aiPath.length - 1) {
+      messenger.aiPathIndex++;
+    }
+    if (d > 2) {
+      ax = dx / d;
+      ay = dy / d;
+    }
+  }
 
   const inputLen = Math.hypot(ax, ay);
   if (inputLen > 0) {
@@ -563,7 +609,9 @@ function update(dt) {
       document.getElementById('overlay-text').textContent =
         `Delivery #${deliveryCount} completed in ${formatTime(gameTime)}. Nice hustle!`;
       document.getElementById('message-overlay').style.display = 'block';
-    }, 600);
+    }, 400);
+    // Auto-start next delivery
+    setTimeout(() => { startNewDelivery(); }, 2500);
   }
 
   // ── Particles
